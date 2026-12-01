@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""
-sensor_to_pointcloud3d.py
-=========================
-Converts 2D LiDAR (/scan_filtered) and 8 ultrasonic Range sensors (/ultrasonic/*)
-into 3D PointCloud2 topics (/scan_cloud and /ultrasonic_cloud) for 3D mapping.
-"""
-
 import math
 import struct
 from typing import Dict, List, Optional, Tuple
@@ -34,7 +27,6 @@ def transform_point(
     qx: float, qy: float, qz: float, qw: float,
     tx: float, ty: float, tz: float,
 ) -> Tuple[float, float, float]:
-    """Rotate a 3D point by quaternion (qx, qy, qz, qw) and translate by (tx, ty, tz)."""
     px, py, pz = pt
     # q * p * q_conj
     ix =  qw * px + qy * pz - qz * py
@@ -56,7 +48,7 @@ _XYZ_FIELDS = [
 
 
 def create_cloud_xyz32(header: Header, points: List[Tuple[float, float, float]]) -> PointCloud2:
-    """Pack a list of (x, y, z) tuples into a sensor_msgs/PointCloud2."""
+    #Pack a list of (x, y, z) tuples into a sensor_msgs/PointCloud2.
     msg = PointCloud2()
     msg.header = header
     msg.height = 1
@@ -71,8 +63,6 @@ def create_cloud_xyz32(header: Header, points: List[Tuple[float, float, float]])
 
 
 class SensorToPointCloud3D(Node):
-    """Projects 2D LaserScan and 8 ultrasonic Range sensors into 3D PointCloud2."""
-
     def __init__(self):
         super().__init__('sensor_to_pointcloud3d')
 
@@ -110,7 +100,6 @@ class SensorToPointCloud3D(Node):
         )
 
     def _scan_cb(self, msg: LaserScan):
-        """Project 2D LaserScan into 3D PointCloud2 in laser_frame."""
         points: List[Tuple[float, float, float]] = []
         angle = msg.angle_min
         for r in msg.ranges:
@@ -122,14 +111,12 @@ class SensorToPointCloud3D(Node):
         self.scan_cloud_pub.publish(cloud)
 
     def _range_cb(self, msg: Range, name: str):
-        """Store valid finite ultrasonic range readings."""
         if msg.min_range <= msg.range <= msg.max_range and math.isfinite(msg.range):
             self.latest_ranges[name] = float(msg.range)
         else:
             self.latest_ranges[name] = None
 
     def _sample_local_points(self, r: float) -> List[Tuple[float, float, float]]:
-        """Generate 3D point(s) in the ultrasonic sensor's local +X frame."""
         if not self.enable_cone:
             return [(r, 0.0, 0.0)]
 
@@ -142,7 +129,6 @@ class SensorToPointCloud3D(Node):
         return pts
 
     def _publish_ultrasonic_cloud(self):
-        """Transform all valid ultrasonic readings into target_frame and publish PointCloud2."""
         points_3d: List[Tuple[float, float, float]] = []
 
         for name in SENSOR_NAMES:
