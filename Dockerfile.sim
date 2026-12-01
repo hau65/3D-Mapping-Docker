@@ -1,0 +1,28 @@
+FROM osrf/ros:foxy-desktop
+    
+    # Install Gazebo 11, Gazebo ROS plugins, and Navigation2 / SLAM dependencies
+    RUN apt-get update && apt-get install -y --no-install-recommends \
+        gazebo11 \
+        ros-foxy-gazebo-ros-pkgs \
+        ros-foxy-navigation2 \
+        ros-foxy-nav2-bringup \
+        ros-foxy-slam-toolbox \
+        ros-foxy-robot-localization \
+        ros-foxy-laser-filters \
+        ros-foxy-joint-state-publisher \
+        ros-foxy-xacro \
+        ros-foxy-teleop-twist-keyboard \
+        python3-colcon-common-extensions \
+        python3-pip \
+        python3-serial \
+        python3-numpy \
+        python3-yaml \
+        && rm -rf /var/lib/apt/lists/*
+    
+    # Fix Gazebo model downloading hang
+    RUN mkdir -p /root/.gazebo/models && \
+        curl -o /tmp/models.zip -L https://github.com/osrf/gazebo_models/archive/refs/heads/master.zip 2>/dev/null || true
+    
+    ENV RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+    WORKDIR /workspace
+

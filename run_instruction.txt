@@ -1,0 +1,40 @@
+---- DOCKER INITIALIZATION ------
+sudo usermod -aG docker $USER
+newgrp docker
+
+---- ONLY THIS??------
+xhost +local:root
+    docker run -it --rm \
+        --net=host \
+        --ipc=host \
+        --gpus all \
+        --env="DISPLAY=$DISPLAY" \
+        --env="QT_X11_NO_MITSHM=1" \
+        --env="NVIDIA_VISIBLE_DEVICES=all" \
+        --env="NVIDIA_DRIVER_CAPABILITIES=all" \
+        --env="__NV_PRIME_RENDER_OFFLOAD=1" \
+        --env="__GLX_VENDOR_LIBRARY_NAME=nvidia" \
+        --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
+        --volume="/home/hoe/Downloads/mobile-robot-ros2-foxy:/workspace/src/mobile_robot" \
+        --name mobile_robot_sim_container \
+        mobile_robot_sim:foxy
+
+---- GAZEBO ----
+docker exec -it mobile_robot_sim_container bash
+source /opt/ros/foxy/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+
+// SLAM
+ros2 launch mobile_robot sim_slam_v2.launch.py
+	// teleop
+	ros2 run mobile_robot robot_teleop.py
+
+// DWA
+ros2 launch mobile_robot sim_nav_v2.launch.py	
+
+
+
+
+        
+        
