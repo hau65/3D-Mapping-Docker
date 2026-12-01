@@ -27,13 +27,13 @@ source install/setup.bash
 
 // SLAM
 ros2 launch mobile_robot sim_slam_v2.launch.py
-	// teleop
-	ros2 run mobile_robot robot_teleop.py
+ros2 run mobile_robot robot_teleop.py
 
 // DWA
 ros2 launch mobile_robot sim_nav_v2.launch.py	
 
-//test git
+// 3D Mapping
+ros2 launch mobile_robot sim_3d_mapping.launch.py
 
 
 
