@@ -9,6 +9,7 @@ FROM osrf/ros:foxy-desktop
         ros-foxy-slam-toolbox \
         ros-foxy-robot-localization \
         ros-foxy-laser-filters \
+        ros-foxy-laser-geometry \
         ros-foxy-joint-state-publisher \
         ros-foxy-xacro \
         ros-foxy-teleop-twist-keyboard \
