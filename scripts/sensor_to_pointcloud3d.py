@@ -7,15 +7,14 @@ into 3D PointCloud2 topics (/scan_cloud and /ultrasonic_cloud) for 3D mapping.
 """
 
 import math
+import struct
 from typing import Dict, List, Optional, Tuple
 
-import laser_geometry
 import rclpy
 import tf2_ros
 from rclpy.duration import Duration
 from rclpy.node import Node
-from sensor_msgs.msg import LaserScan, PointCloud2, Range
-from sensor_msgs_py import point_cloud2
+from sensor_msgs.msg import LaserScan, PointCloud2, PointField, Range
 from std_msgs.msg import Header
 
 
@@ -49,6 +48,28 @@ def transform_point(
     return (rx, ry, rz)
 
 
+_XYZ_FIELDS = [
+    PointField(name='x', offset=0, datatype=PointField.FLOAT32, count=1),
+    PointField(name='y', offset=4, datatype=PointField.FLOAT32, count=1),
+    PointField(name='z', offset=8, datatype=PointField.FLOAT32, count=1),
+]
+
+
+def create_cloud_xyz32(header: Header, points: List[Tuple[float, float, float]]) -> PointCloud2:
+    """Pack a list of (x, y, z) tuples into a sensor_msgs/PointCloud2."""
+    msg = PointCloud2()
+    msg.header = header
+    msg.height = 1
+    msg.width = len(points)
+    msg.fields = _XYZ_FIELDS
+    msg.is_bigendian = False
+    msg.point_step = 12
+    msg.row_step = 12 * len(points)
+    msg.is_dense = True
+    msg.data = b''.join(struct.pack('<fff', x, y, z) for x, y, z in points)
+    return msg
+
+
 class SensorToPointCloud3D(Node):
     """Projects 2D LaserScan and 8 ultrasonic Range sensors into 3D PointCloud2."""
 
@@ -64,7 +85,6 @@ class SensorToPointCloud3D(Node):
         self.enable_cone = bool(self.get_parameter('enable_cone_sampling').value)
 
         # LiDAR projection
-        self.laser_proj = laser_geometry.LaserProjection()
         self.scan_cloud_pub = self.create_publisher(PointCloud2, '/scan_cloud', 10)
         self.create_subscription(LaserScan, '/scan_filtered', self._scan_cb, 10)
 
@@ -91,7 +111,14 @@ class SensorToPointCloud3D(Node):
 
     def _scan_cb(self, msg: LaserScan):
         """Project 2D LaserScan into 3D PointCloud2 in laser_frame."""
-        cloud = self.laser_proj.projectLaser(msg)
+        points: List[Tuple[float, float, float]] = []
+        angle = msg.angle_min
+        for r in msg.ranges:
+            if msg.range_min <= r <= msg.range_max and math.isfinite(r):
+                points.append((r * math.cos(angle), r * math.sin(angle), 0.0))
+            angle += msg.angle_increment
+
+        cloud = create_cloud_xyz32(msg.header, points)
         self.scan_cloud_pub.publish(cloud)
 
     def _range_cb(self, msg: Range, name: str):
@@ -144,7 +171,7 @@ class SensorToPointCloud3D(Node):
         header = Header()
         header.stamp = self.get_clock().now().to_msg()
         header.frame_id = self.target_frame
-        cloud = point_cloud2.create_cloud_xyz32(header, points_3d)
+        cloud = create_cloud_xyz32(header, points_3d)
         self.us_cloud_pub.publish(cloud)
 
 
