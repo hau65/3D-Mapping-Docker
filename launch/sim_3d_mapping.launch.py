@@ -14,7 +14,7 @@ def generate_launch_description():
     default_model_path  = os.path.join(pkg_share, 'urdf', 'mobile_robot_v3.urdf.xacro')
     default_world_path  = os.path.join(pkg_share, 'worlds', 'sim_room.world')
     default_slam_params = os.path.join(pkg_share, 'config', 'mapper_params_online_async.yaml')
-    default_rviz_config = os.path.join(pkg_share, 'config', 'rviz', '3d_mapping_config.rviz')
+    default_rviz_config = os.path.join(pkg_share, 'config', 'rviz', 'slam_config.rviz')
 
     use_sim_time = LaunchConfiguration('use_sim_time')
 
