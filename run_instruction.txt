@@ -1,11 +1,13 @@
+Using the launch files is better recommended
+
 ---- DOCKER INITIALIZATION ------
 sudo usermod -aG docker $USER
 newgrp docker
 
---- REBUILD DOCKER---
+---- BUILD DOCKER ----
 docker build -f Dockerfile.sim -t mobile_robot_sim:foxy .
 
----- RUN DOCKER ENVIRONMENT------
+---- RUN DOCKER ----
 xhost +local:root
     docker run -it --rm \
         --net=host \
@@ -22,13 +24,13 @@ xhost +local:root
         --name mobile_robot_sim_container \
         mobile_robot_sim:foxy
 
----- GAZEBO ----
+---- BUILD PROJECT ----
 docker exec -it mobile_robot_sim_container bash
 source /opt/ros/foxy/setup.bash
 colcon build --symlink-install
 source install/setup.bash
 
---- LAUNCH ----
+--- LAUNCH PROJECT ----
 // SLAM
 ros2 launch mobile_robot sim_slam_v2.launch.py
 // Navigation
@@ -36,7 +38,7 @@ ros2 launch mobile_robot sim_nav_v2.launch.py
 // 3D Mapping
 ros2 launch mobile_robot sim_3d_mapping.launch.py
 
- --- CONTROL ---
+ --- CONTROL ROBOT ---
 docker exec -it mobile_robot_sim_container bash
 source /opt/ros/foxy/setup.bash
 source install/setup.bash
