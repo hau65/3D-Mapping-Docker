@@ -1,4 +1,4 @@
-Using the launch files is better recommended
+Using the bash files is better recommended
 
 ---- DOCKER INITIALIZATION ------
 sudo usermod -aG docker $USER

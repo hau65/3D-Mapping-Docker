@@ -14,4 +14,4 @@ docker run -dt \
     --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
     --volume="$PWD:/workspace/src/mobile_robot" \
     --name mobile_robot_sim_container \
-mobile_robot_sim:foxy
+mobile_robot_sim:foxy 
