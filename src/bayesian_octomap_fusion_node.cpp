@@ -24,6 +24,7 @@
 #include <tf2/time.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.h>
 #include <tf2_ros/buffer.h>
+#include <tf2_ros/create_timer_ros.h>
 #include <tf2_ros/transform_listener.h>
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
@@ -153,8 +154,11 @@ public:
     tree_->setProbHit(lidar_p_occ_);
     tree_->setProbMiss(lidar_p_free_);
 
-    // TF2 listener
+    // TF2 listener with CreateTimerROS so timeouts work properly under sim time
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
+    auto timer_interface = std::make_shared<tf2_ros::CreateTimerROS>(
+      get_node_base_interface(), get_node_timers_interface());
+    tf_buffer_->setCreateTimerInterface(timer_interface);
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
     // Publishers
@@ -168,11 +172,22 @@ public:
     projected_map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
       "/fused_map_2d", map_qos);
 
+    // Keep sensor callbacks separate from the default group (/clock, timers, services)
+    // so TF waits in scanCallback cannot starve /clock updates or service calls.
+    scan_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    us_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+
+    rclcpp::SubscriptionOptions scan_sub_opts;
+    scan_sub_opts.callback_group = scan_cb_group_;
+    rclcpp::SubscriptionOptions us_sub_opts;
+    us_sub_opts.callback_group = us_cb_group_;
+
     // Subscriptions
     auto sensor_qos = rclcpp::SensorDataQoS();
     scan_sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
       scan_topic_, sensor_qos,
-      std::bind(&BayesianOctomapFusionNode::scanCallback, this, std::placeholders::_1));
+      std::bind(&BayesianOctomapFusionNode::scanCallback, this, std::placeholders::_1),
+      scan_sub_opts);
 
     for (const auto & name : ultrasonic_names_) {
       const std::string topic = "/ultrasonic/" + name;
@@ -180,7 +195,8 @@ public:
         topic, sensor_qos,
         [this, name](const sensor_msgs::msg::Range::SharedPtr msg) {
           this->ultrasonicCallback(msg, name);
-        }));
+        },
+        us_sub_opts));
     }
 
     const auto period = std::chrono::duration<double>(1.0 / std::max(0.1, publish_rate_hz_));
@@ -213,10 +229,15 @@ private:
   bool lookupTransform(
     const std::string & source_frame, const rclcpp::Time & stamp, tf2::Transform & out_tf)
   {
+    std::string err_msg;
     try {
       if (!tf_buffer_->canTransform(
-          map_frame_, source_frame, stamp, tf2::durationFromSec(tf_timeout_sec_)))
+          map_frame_, source_frame, stamp, tf2::durationFromSec(tf_timeout_sec_), &err_msg))
       {
+        RCLCPP_WARN_THROTTLE(
+          get_logger(), *get_clock(), 5000,
+          "TF not ready (%s -> %s): %s",
+          map_frame_.c_str(), source_frame.c_str(), err_msg.c_str());
         return false;
       }
       const auto tf_msg = tf_buffer_->lookupTransform(map_frame_, source_frame, stamp);
@@ -676,6 +697,9 @@ private:
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
 
+  rclcpp::CallbackGroup::SharedPtr scan_cb_group_;
+  rclcpp::CallbackGroup::SharedPtr us_cb_group_;
+
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
   std::vector<rclcpp::Subscription<sensor_msgs::msg::Range>::SharedPtr> us_subs_;
 
@@ -689,7 +713,10 @@ private:
 int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<BayesianOctomapFusionNode>());
+  auto node = std::make_shared<BayesianOctomapFusionNode>();
+  rclcpp::executors::MultiThreadedExecutor executor;
+  executor.add_node(node);
+  executor.spin();
   rclcpp::shutdown();
   return 0;
 }
