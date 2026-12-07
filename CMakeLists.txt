@@ -13,8 +13,36 @@ endif()
 
 # Dependencies
 find_package(ament_cmake REQUIRED)
-# find_package(rclcpp REQUIRED)       # Uncomment if adding C++ nodes later
-# find_package(gazebo_ros REQUIRED)   # Uncomment if linking against Gazebo C++ API
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(OCTOMAP REQUIRED octomap)
+
+# C++ Nodes
+add_executable(bayesian_octomap_fusion_node src/bayesian_octomap_fusion_node.cpp)
+ament_target_dependencies(bayesian_octomap_fusion_node
+  rclcpp
+  sensor_msgs
+  nav_msgs
+  geometry_msgs
+  visualization_msgs
+  tf2
+  tf2_ros
+  tf2_geometry_msgs
+)
+target_include_directories(bayesian_octomap_fusion_node PRIVATE ${OCTOMAP_INCLUDE_DIRS})
+target_link_libraries(bayesian_octomap_fusion_node ${OCTOMAP_LIBRARIES})
+
+install(
+  TARGETS bayesian_octomap_fusion_node
+  DESTINATION lib/${PROJECT_NAME}
+)
 
 
 # 1. Install directories: Launch files, URDF models, maps, configs, and worlds.

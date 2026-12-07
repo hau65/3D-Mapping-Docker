@@ -172,7 +172,7 @@ Visualization Manager:
       Max Intensity: 4096
       Min Color: 0; 0; 0
       Min Intensity: 0
-      Name: PointCloud2
+      Name: Lidar_PointCloud2
       Position Transformer: XYZ
       Selectable: true
       Size (Pixels): 3
@@ -205,7 +205,7 @@ Visualization Manager:
       Max Intensity: 4096
       Min Color: 0; 0; 0
       Min Intensity: 0
-      Name: PointCloud2
+      Name: US_PointCloud2
       Position Transformer: XYZ
       Selectable: true
       Size (Pixels): 3
@@ -219,6 +219,18 @@ Visualization Manager:
         Value: /ultrasonic_cloud
       Use Fixed Frame: true
       Use rainbow: true
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: OctoMap3D_Occ
+      Namespaces:
+        occupied_voxels: true
+      Topic:
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /occupied_cells_vis_array
       Value: true
   Enabled: true
   Global Options:

@@ -1,0 +1,48 @@
+bayesian_octomap_fusion:
+  ros__parameters:
+    # Global map frame driven by slam_toolbox (map -> odom -> base_footprint)
+    map_frame: "map"
+    scan_topic: "/scan_filtered"
+
+    ultrasonic_sensor_names:
+      - "us_top_left"
+      - "us_top_right"
+      - "us_mid_1_left"
+      - "us_mid_1_right"
+      - "us_mid_2_left"
+      - "us_mid_2_right"
+      - "us_bot_left"
+      - "us_bot_right"
+
+    # OctoMap voxel resolution & clamping bounds (Tran et al., Sensors 2021, Eq. 20-22)
+    resolution: 0.05
+    clamping_min_prob: 0.1192   # l_min ~= -2.0
+    clamping_max_prob: 0.9710   # l_max ~= +3.5
+    occupancy_threshold_prob: 0.5
+
+    # Approximate-time synchronization with zero-padding (Paper Fig. 10)
+    sync_slop_sec: 0.15
+    tf_timeout_sec: 0.05
+
+    # 2D LiDAR Inverse Sensor Model (Paper Fig. 8)
+    lidar_p_occ: 0.70
+    lidar_p_free: 0.40
+    lidar_min_range: 0.06
+    lidar_max_range: 10.0
+    lidar_free_max_range: 8.0
+
+    # 3D Ultrasonic Inverse Sensor Model (Paper Fig. 9, Eq. 23-24)
+    us_p_occ: 0.70
+    us_p_free: 0.40
+    us_min_range: 0.02
+    us_max_range: 1.0
+    us_enable_cone_sampling: true
+    us_cone_sigma_rad: 0.12
+
+    # RViz2 MarkerArray + 2D projection publishing
+    publish_rate_hz: 2.0
+    prune_every_n_updates: 10
+    color_min_z: 0.0
+    color_max_z: 1.0
+    projected_min_z: 0.04
+    projected_max_z: 1.20
