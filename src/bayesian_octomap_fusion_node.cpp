@@ -34,9 +34,7 @@ namespace
 
 using KeyFloatMap = std::unordered_map<octomap::OcTreeKey, float, octomap::OcTreeKey::KeyHash>;
 
-/**
- * @brief Map a height value in [z_min, z_max] to an RGB rainbow color (matching paper Figs. 16-17).
- */
+ // Map a height value to an RGB rainbow color
 std_msgs::msg::ColorRGBA heightToColor(double z, double z_min, double z_max, float alpha = 1.0f)
 {
   std_msgs::msg::ColorRGBA color;
@@ -45,7 +43,7 @@ std_msgs::msg::ColorRGBA heightToColor(double z, double z_min, double z_max, flo
   const double span = std::max(1e-6, z_max - z_min);
   const double h = std::min(1.0, std::max(0.0, (z - z_min) / span));
 
-  // Classic HSV-like rainbow sweep (blue -> cyan -> green -> yellow -> red)
+  // rainbow sweep (blue -> cyan -> green -> yellow -> red)
   const double s = 1.0;
   const double v = 1.0;
   const double hue = (1.0 - h) * 4.0;  // 4.0 = blue, 0.0 = red
@@ -70,8 +68,8 @@ std_msgs::msg::ColorRGBA heightToColor(double z, double z_min, double z_max, flo
   return color;
 }
 
-octomap::point3d transformPoint(
-  const tf2::Transform & tf, double x, double y, double z)
+// transform a point to an octomap::point3d 
+octomap::point3d transformPoint(const tf2::Transform & tf, double x, double y, double z)
 {
   const tf2::Vector3 p = tf * tf2::Vector3(x, y, z);
   return octomap::point3d(
@@ -79,72 +77,63 @@ octomap::point3d transformPoint(
     static_cast<float>(p.y()),
     static_cast<float>(p.z()));
 }
-
 }  // namespace
 
-/**
- * @brief Fuses 2D LiDAR and 3D ultrasonic sensors into a persistent OctoMap 3D occupancy grid
- *        using per-sensor Inverse Sensor Models (ISMs), approximate-time synchronization with
- *        zero-padding, and additive log-odds Bayesian updates with clamping.
- *
- * Implements the methodology of Tran, Becker & Grzechca (Sensors 2021, 21(9), 3184).
- */
 class BayesianOctomapFusionNode : public rclcpp::Node
 {
 public:
-  BayesianOctomapFusionNode()
-  : Node("bayesian_octomap_fusion")
+  BayesianOctomapFusionNode() : Node("bayesian_octomap_fusion")
   {
     // Frame and topic parameters
-    map_frame_ = declare_parameter<std::string>("map_frame", "map");
-    scan_topic_ = declare_parameter<std::string>("scan_topic", "/scan_filtered");
-    ultrasonic_names_ = declare_parameter<std::vector<std::string>>(
+    map_frame_          = declare_parameter<std::string>("map_frame", "map");
+    scan_topic_         = declare_parameter<std::string>("scan_topic", "/scan_filtered");
+    ultrasonic_names_   = declare_parameter<std::vector<std::string>>(
       "ultrasonic_sensor_names",
       {
-        "us_top_left", "us_top_right",
-        "us_mid_1_left", "us_mid_1_right",
-        "us_mid_2_left", "us_mid_2_right",
-        "us_bot_left", "us_bot_right"
+        "us_top_left",    "us_top_right",
+        "us_mid_1_left",  "us_mid_1_right",
+        "us_mid_2_left",  "us_mid_2_right",
+        "us_bot_left",    "us_bot_right"
       });
 
     // OctoMap & clamping parameters (Paper Eq. 20-22)
-    resolution_ = declare_parameter<double>("resolution", 0.05);
-    const double clamping_min_p = declare_parameter<double>("clamping_min_prob", 0.1192);
-    const double clamping_max_p = declare_parameter<double>("clamping_max_prob", 0.971);
-    const double occupancy_thres_p = declare_parameter<double>("occupancy_threshold_prob", 0.5);
+    resolution_                     = declare_parameter<double>("resolution", 0.05);
+    const double clamping_min_p     = declare_parameter<double>("clamping_min_prob", 0.1192);
+    const double clamping_max_p     = declare_parameter<double>("clamping_max_prob", 0.971);
+    const double occupancy_thres_p  = declare_parameter<double>("occupancy_threshold_prob", 0.5);
 
     // Synchronization parameters (Paper Fig. 10)
-    sync_slop_sec_ = declare_parameter<double>("sync_slop_sec", 0.15);
+    sync_slop_sec_  = declare_parameter<double>("sync_slop_sec", 0.15);
     tf_timeout_sec_ = declare_parameter<double>("tf_timeout_sec", 0.05);
 
     // 2D LiDAR Inverse Sensor Model parameters (Paper Fig. 8)
-    lidar_p_occ_ = declare_parameter<double>("lidar_p_occ", 0.70);
-    lidar_p_free_ = declare_parameter<double>("lidar_p_free", 0.40);
-    lidar_min_range_ = declare_parameter<double>("lidar_min_range", 0.06);
-    lidar_max_range_ = declare_parameter<double>("lidar_max_range", 10.0);
+    lidar_p_occ_          = declare_parameter<double>("lidar_p_occ", 0.70);
+    lidar_p_free_         = declare_parameter<double>("lidar_p_free", 0.40);
+    lidar_min_range_      = declare_parameter<double>("lidar_min_range", 0.06);
+    lidar_max_range_      = declare_parameter<double>("lidar_max_range", 10.0);
     lidar_free_max_range_ = declare_parameter<double>("lidar_free_max_range", 8.0);
 
     // 3D Ultrasonic Inverse Sensor Model parameters (Paper Fig. 9, Eq. 23-24)
-    us_p_occ_ = declare_parameter<double>("us_p_occ", 0.70);
-    us_p_free_ = declare_parameter<double>("us_p_free", 0.40);
-    us_min_range_ = declare_parameter<double>("us_min_range", 0.02);
-    us_max_range_ = declare_parameter<double>("us_max_range", 1.0);
-    us_enable_cone_sampling_ = declare_parameter<bool>("us_enable_cone_sampling", true);
-    us_cone_sigma_rad_ = declare_parameter<double>("us_cone_sigma_rad", 0.12);
+    us_p_occ_                 = declare_parameter<double>("us_p_occ", 0.70);
+    us_p_free_                = declare_parameter<double>("us_p_free", 0.40);
+    us_min_range_             = declare_parameter<double>("us_min_range", 0.02);
+    us_max_range_             = declare_parameter<double>("us_max_range", 1.0);
+    us_cone_sigma_rad_        = declare_parameter<double>("us_cone_sigma_rad", 0.12);
+    us_enable_cone_sampling_  = declare_parameter<bool>("us_enable_cone_sampling", true);
 
     // Visualization & 2D projection parameters
-    publish_rate_hz_ = declare_parameter<double>("publish_rate_hz", 2.0);
-    prune_every_n_updates_ = declare_parameter<int>("prune_every_n_updates", 10);
-    color_min_z_ = declare_parameter<double>("color_min_z", 0.0);
-    color_max_z_ = declare_parameter<double>("color_max_z", 1.0);
-    projected_min_z_ = declare_parameter<double>("projected_min_z", 0.04);
-    projected_max_z_ = declare_parameter<double>("projected_max_z", 1.20);
+    publish_rate_hz_        = declare_parameter<double>("publish_rate_hz", 2.0);
+    prune_every_n_updates_  = declare_parameter<int>("prune_every_n_updates", 10);
+    color_min_z_            = declare_parameter<double>("color_min_z", 0.0);
+    color_max_z_            = declare_parameter<double>("color_max_z", 1.0);
+    projected_min_z_        = declare_parameter<double>("projected_min_z", 0.04);
+    projected_max_z_        = declare_parameter<double>("projected_max_z", 1.20);
 
     // Precompute log-odds values: l(m|z) = ln(p / (1 - p))
-    l_lidar_occ_ = octomap::logodds(static_cast<float>(lidar_p_occ_));
+    l_lidar_occ_  = octomap::logodds(static_cast<float>(lidar_p_occ_));
     l_lidar_free_ = octomap::logodds(static_cast<float>(lidar_p_free_));
-    l_us_occ_ = octomap::logodds(static_cast<float>(us_p_occ_));
-    l_us_free_ = octomap::logodds(static_cast<float>(us_p_free_));
+    l_us_occ_     = octomap::logodds(static_cast<float>(us_p_occ_));
+    l_us_free_    = octomap::logodds(static_cast<float>(us_p_free_));
 
     // Initialize OctoMap OcTree
     tree_ = std::make_unique<octomap::OcTree>(resolution_);
@@ -156,26 +145,21 @@ public:
 
     // TF2 listener with CreateTimerROS so timeouts work properly under sim time
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(get_clock());
-    auto timer_interface = std::make_shared<tf2_ros::CreateTimerROS>(
-      get_node_base_interface(), get_node_timers_interface());
+    auto timer_interface = std::make_shared<tf2_ros::CreateTimerROS>(get_node_base_interface(), get_node_timers_interface());
     tf_buffer_->setCreateTimerInterface(timer_interface);
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
     // Publishers
-    auto map_qos = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
-    occupied_markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
-      "/occupied_cells_vis_array", map_qos);
-    free_markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
-      "/free_cells_vis_array", 1);
-    centers_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
-      "/octomap_point_cloud_centers", 1);
-    projected_map_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
-      "/fused_map_2d", map_qos);
+    auto map_qos          = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
+    occupied_markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("/occupied_cells_vis_array", map_qos);
+    free_markers_pub_     = create_publisher<visualization_msgs::msg::MarkerArray>("/free_cells_vis_array", 1);
+    centers_cloud_pub_    = create_publisher<sensor_msgs::msg::PointCloud2>("/octomap_point_cloud_centers", 1);
+    projected_map_pub_    = create_publisher<nav_msgs::msg::OccupancyGrid>("/fused_map_2d", map_qos);           // TO BE SEEN IF REALLY NEEDED
 
     // Keep sensor callbacks separate from the default group (/clock, timers, services)
     // so TF waits in scanCallback cannot starve /clock updates or service calls.
     scan_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-    us_cb_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    us_cb_group_   = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
 
     rclcpp::SubscriptionOptions scan_sub_opts;
     scan_sub_opts.callback_group = scan_cb_group_;
@@ -199,6 +183,7 @@ public:
         us_sub_opts));
     }
 
+    // Periodic publishing of Octomap outputs, use system time
     const auto period = std::chrono::duration<double>(1.0 / std::max(0.1, publish_rate_hz_));
     publish_timer_ = create_wall_timer(
       std::chrono::duration_cast<std::chrono::nanoseconds>(period),
@@ -219,20 +204,20 @@ private:
     bool consumed{false};
   };
 
-  void ultrasonicCallback(
-    const sensor_msgs::msg::Range::SharedPtr msg, const std::string & name)
+  // Ultrasonic callback
+  void ultrasonicCallback(const sensor_msgs::msg::Range::SharedPtr msg, const std::string & name)
   {
     std::lock_guard<std::mutex> lock(us_mutex_);
     latest_us_[name] = UltrasonicSample{msg, false};
   }
 
-  bool lookupTransform(
-    const std::string & source_frame, const rclcpp::Time & stamp, tf2::Transform & out_tf)
+  // retreive the transform from source_frame to map_frame_ at the given timestamp
+  bool lookupTransform(const std::string & source_frame, const rclcpp::Time & stamp, tf2::Transform & out_tf)
   {
     std::string err_msg;
     try {
-      if (!tf_buffer_->canTransform(
-          map_frame_, source_frame, stamp, tf2::durationFromSec(tf_timeout_sec_), &err_msg))
+      // check tf availability 
+      if (!tf_buffer_->canTransform(map_frame_, source_frame, stamp, tf2::durationFromSec(tf_timeout_sec_), &err_msg))
       {
         RCLCPP_WARN_THROTTLE(
           get_logger(), *get_clock(), 5000,
@@ -251,30 +236,30 @@ private:
     }
   }
 
-  void accumulateLidarISM(
-    const sensor_msgs::msg::LaserScan::SharedPtr & scan,
-    const tf2::Transform & tf_map_laser,
-    KeyFloatMap & lidar_delta)
+  // Lidar ISM calculation for later Bayesian processing
+  void accumulateLidarISM(const sensor_msgs::msg::LaserScan::SharedPtr & scan, const tf2::Transform & tf_map_laser, KeyFloatMap & lidar_delta)
   {
     octomap::KeySet occ_keys;
     octomap::KeySet free_keys;
 
     const octomap::point3d origin = transformPoint(tf_map_laser, 0.0, 0.0, 0.0);
-    const double effective_min = std::max<double>(scan->range_min, lidar_min_range_);
-    const double effective_max = std::min<double>(scan->range_max, lidar_max_range_);
-    const double free_max = std::min<double>(effective_max, lidar_free_max_range_);
+    const double effective_min    = std::max<double>(scan->range_min, lidar_min_range_);
+    const double effective_max    = std::min<double>(scan->range_max, lidar_max_range_);
+    const double free_max         = std::min<double>(effective_max, lidar_free_max_range_);
 
     octomap::KeyRay ray;
     double angle = scan->angle_min;
     for (const float range_val : scan->ranges) {
-      const double r = static_cast<double>(range_val);
+      // calculate each ray's coordinates
+      const double r  = static_cast<double>(range_val);
       const double cx = std::cos(angle);
       const double cy = std::sin(angle);
       angle += scan->angle_increment;
 
+      // check if ray is valid and hits sth, if it does then every key along the ray is free space and endpoint is occupied
       if (std::isfinite(r) && r >= effective_min && r <= effective_max) {
         const octomap::point3d endpoint = transformPoint(tf_map_laser, r * cx, r * cy, 0.0);
-        if (tree_->computeRayKeys(origin, endpoint, ray)) {
+        if (tree_->computeRayKeys(origin, endpoint, ray)) { 
           for (const auto & k : ray) {
             free_keys.insert(k);
           }
@@ -283,8 +268,9 @@ private:
         if (tree_->coordToKeyChecked(endpoint, end_key)) {
           occ_keys.insert(end_key);
         }
+
+      // if ray is valid but does not hit sth, then every key along the ray is free space
       } else if (std::isinf(r) && r > 0.0) {
-        // +inf denotes clear space up to max range (per laser_filter.yaml)
         const octomap::point3d far_point = transformPoint(tf_map_laser, free_max * cx, free_max * cy, 0.0);
         if (tree_->computeRayKeys(origin, far_point, ray)) {
           for (const auto & k : ray) {
@@ -294,6 +280,7 @@ private:
       }
     }
 
+    // occupied keys take precedence over free keys
     for (const auto & k : free_keys) {
       if (occ_keys.find(k) == occ_keys.end()) {
         lidar_delta[k] = l_lidar_free_;
@@ -304,20 +291,20 @@ private:
     }
   }
 
+  // Calculate log-odds update for US sensor based on beam angle 
   float computeUltrasonicConeLogOdds(double theta_rad) const
   {
     if (us_cone_sigma_rad_ <= 1e-6) {
       return l_us_occ_;
     }
-    // Gaussian falloff away from beam axis (Paper Eq. 23-24)
+    // Gaussian falloff away from beam axis
     const double weight = std::exp(-(theta_rad * theta_rad) / (2.0 * us_cone_sigma_rad_ * us_cone_sigma_rad_));
     const double p = 0.5 + (us_p_occ_ - 0.5) * weight;
     return octomap::logodds(static_cast<float>(std::min(0.99, std::max(0.51, p))));
   }
 
-  void accumulateUltrasonicISM(
-    const rclcpp::Time & scan_stamp,
-    KeyFloatMap & us_delta)
+  // Ultrasonic ISM calculation for later Bayesian processing
+  void accumulateUltrasonicISM(const rclcpp::Time & scan_stamp, KeyFloatMap & us_delta)
   {
     // Snapshot synchronized ultrasonic readings within sync_slop_sec_ (zero-padding if absent)
     std::vector<sensor_msgs::msg::Range::SharedPtr> synced_msgs;
@@ -329,8 +316,8 @@ private:
           continue;
         }
         const rclcpp::Time us_stamp(it->second.msg->header.stamp);
-        const double dt = std::abs((scan_stamp - us_stamp).seconds());
-        if (dt <= sync_slop_sec_) {
+        const double dt = std::abs((scan_stamp - us_stamp).seconds()); 
+        if (dt <= sync_slop_sec_) { // CHECK IF sync_slop_sec_ IS GOOD ENOUGH
           synced_msgs.push_back(it->second.msg);
           it->second.consumed = true;
         }
@@ -358,51 +345,74 @@ private:
       const octomap::point3d origin = transformPoint(tf_map_us, 0.0, 0.0, 0.0);
       const double min_r = std::max<double>(msg->min_range, us_min_range_);
       const double max_r = std::min<double>(msg->max_range, us_max_range_);
-      const double r = static_cast<double>(msg->range);
+      const double r     = static_cast<double>(msg->range);
 
-      if (std::isfinite(r) && r >= min_r && r < max_r - 1e-3) {
-        // Free space along center measurement axis
-        const octomap::point3d center_hit = transformPoint(tf_map_us, r, 0.0, 0.0);
-        if (tree_->computeRayKeys(origin, center_hit, ray)) {
-          for (const auto & k : ray) {
-            us_free_keys.insert(k);
-          }
-        }
-
-        // Occupied voxel(s) at hit distance (center + optional cone arc)
-        auto record_occ = [&](double lx, double ly, double lz, float log_occ) {
-          const octomap::point3d pt = transformPoint(tf_map_us, lx, ly, lz);
-          octomap::OcTreeKey k;
-          if (tree_->coordToKeyChecked(pt, k)) {
-            auto it = us_occ_max.find(k);
-            if (it == us_occ_max.end() || log_occ > it->second) {
-              us_occ_max[k] = log_occ;
-            }
+      // lambda to add free space along a ray (exclude endpoint)
+        auto add_free_along_ray = [&](const octomap::point3d & endpoint) {
+          if (tree_->computeRayKeys(origin, endpoint, ray)) {
+              for (const auto & k : ray) {
+                  us_free_keys.insert(k);
+              }
           }
         };
 
-        record_occ(r, 0.0, 0.0, l_us_occ_);
+        // add free along a ray and strongest occupied at enpoint to correspondent key set
+        auto record_hit_sample = [&](double lx, double ly, double lz, float log_occ) {
+          const octomap::point3d pt = transformPoint(tf_map_us, lx, ly, lz);
+          
+          add_free_along_ray(pt);
+
+          octomap::OcTreeKey k;
+          if (tree_->coordToKeyChecked(pt, k)) {
+              auto it = us_occ_max.find(k);
+              if (it == us_occ_max.end() || log_occ > it->second) {
+                  us_occ_max[k] = log_occ;
+              }
+          }
+        };
+
+      // if hit is valid and within range, record hit sample
+      if (std::isfinite(r) && r >= min_r && r < max_r - 1e-3) {
+        // central ray
+        record_hit_sample(r, 0.0, 0.0, l_us_occ_);
+
+        // cone samples
         if (us_enable_cone_sampling_) {
-          for (size_t i = 1; i < sizeof(kConeAngles) / sizeof(kConeAngles[0]); ++i) {
+          for (size_t i = 1; i < sizeof(kConeAngles) / sizeof(kConeAngles[0]); ++i)
+          {
             const double a = kConeAngles[i];
             const float l_sample = computeUltrasonicConeLogOdds(a);
             const double ca = r * std::cos(a);
             const double sa = r * std::sin(a);
-            record_occ(ca, sa, 0.0, l_sample);
-            record_occ(ca, 0.0, sa, l_sample);
+            record_hit_sample(ca, sa, 0.0, l_sample); // horizontal 
+            record_hit_sample(ca, 0.0, sa, l_sample); // vertical 
           }
         }
-      } else if ((std::isinf(r) && r > 0.0) || (std::isfinite(r) && r >= max_r - 1e-3)) {
-        // Clear space up to max_r along beam axis
+      }
+      // if hit is invalid or beyond max range, add free key along ray to (excluded) endpoint
+      else if ((std::isinf(r) && r > 0.0) || (std::isfinite(r) && r >= max_r - 1e-3)){
+        // central ray
         const octomap::point3d far_pt = transformPoint(tf_map_us, max_r, 0.0, 0.0);
-        if (tree_->computeRayKeys(origin, far_pt, ray)) {
-          for (const auto & k : ray) {
-            us_free_keys.insert(k);
+        add_free_along_ray(far_pt);
+
+        // cone samples
+        if (us_enable_cone_sampling_) {
+          for (size_t i = 1; i < sizeof(kConeAngles) / sizeof(kConeAngles[0]); ++i) {
+            const double a = kConeAngles[i];
+            const double ca = max_r * std::cos(a);
+            const double sa = max_r * std::sin(a);
+
+            const octomap::point3d horizontal_pt = transformPoint(tf_map_us, ca, sa, 0.0);
+            add_free_along_ray(horizontal_pt); // horizontal
+
+            const octomap::point3d vertical_pt = transformPoint(tf_map_us, ca, 0.0, sa);
+            add_free_along_ray(vertical_pt); // vertical
           }
         }
       }
     }
 
+    // occupied keys take precedence over free keys
     for (const auto & k : us_free_keys) {
       if (us_occ_max.find(k) == us_occ_max.end()) {
         us_delta[k] = l_us_free_;
@@ -413,8 +423,11 @@ private:
     }
   }
 
+  // lidar callback
   void scanCallback(const sensor_msgs::msg::LaserScan::SharedPtr scan)
   {
+
+    // check for lidar -> map tf
     const rclcpp::Time scan_stamp(scan->header.stamp);
     tf2::Transform tf_map_laser;
     if (!lookupTransform(scan->header.frame_id, scan_stamp, tf_map_laser)) {
@@ -426,10 +439,10 @@ private:
     accumulateLidarISM(scan, tf_map_laser, lidar_delta);
     accumulateUltrasonicISM(scan_stamp, us_delta);
 
-    // Combine per-sensor log-odds updates additively (Paper Eq. 15) with clamping (Eq. 22)
-    KeyFloatMap combined_delta = std::move(lidar_delta);
+    // Combine per-sensor log-odds updates additively with clamping // CLAMPING TO BE CHECKED
+    KeyFloatMap combined_delta = std::move(lidar_delta); 
     for (const auto & kv : us_delta) {
-      combined_delta[kv.first] += kv.second;
+      combined_delta[kv.first] += kv.second; // CHECK IF THIS SIMPLE ADDITION IMPLEMENTATION IS GOOD ENOUGH
     }
 
     if (combined_delta.empty()) {
@@ -437,10 +450,12 @@ private:
     }
 
     {
+      // calculate leaf nodes, then inner nodes and prune every N updates
       std::lock_guard<std::mutex> lock(tree_mutex_);
       for (const auto & kv : combined_delta) {
         tree_->updateNode(kv.first, kv.second, /*lazy_eval=*/true);
       }
+
       tree_->updateInnerOccupancy();
       if (++update_count_ % std::max(1, prune_every_n_updates_) == 0) {
         tree_->prune();
@@ -450,11 +465,11 @@ private:
 
   void publishMapOutputs()
   {
-    const rclcpp::Time now = get_clock()->now();
-    const bool pub_occ_markers = occupied_markers_pub_->get_subscription_count() > 0;
-    const bool pub_free_markers = free_markers_pub_->get_subscription_count() > 0;
-    const bool pub_centers = centers_cloud_pub_->get_subscription_count() > 0;
-    const bool pub_proj_2d = projected_map_pub_->get_subscription_count() > 0;
+    const rclcpp::Time now      = get_clock()->now();
+    const bool pub_occ_markers  = occupied_markers_pub_->get_subscription_count() > 0;
+    const bool pub_free_markers = free_markers_pub_->get_subscription_count() > 0 && false; // disabled for now
+    const bool pub_centers      = centers_cloud_pub_->get_subscription_count() > 0 && false; // disabled for now
+    const bool pub_proj_2d      = projected_map_pub_->get_subscription_count() > 0 && false; // disabled for now
 
     if (!pub_occ_markers && !pub_free_markers && !pub_centers && !pub_proj_2d) {
       return;
@@ -494,6 +509,7 @@ private:
       const double size = it.getSize();
       const bool is_occ = tree_->isNodeOccupied(*it);
 
+      // publish occupied voxels
       if (is_occ) {
         if (pub_occ_markers) {
           geometry_msgs::msg::Point pt;
@@ -504,11 +520,15 @@ private:
           occ_markers[depth].colors.push_back(
             heightToColor(z, color_min_z_, color_max_z_, 1.0f));
         }
+        // publish center points
         if (pub_centers) {
           center_points.emplace_back(
             static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
         }
-      } else if (pub_free_markers) {
+      } 
+
+      // publish free voxels
+      else if (pub_free_markers) {
         geometry_msgs::msg::Point pt;
         pt.x = x;
         pt.y = y;
@@ -516,6 +536,7 @@ private:
         free_markers[depth].points.push_back(pt);
       }
 
+      // 2d occupancy grid projection
       if (pub_proj_2d && z >= projected_min_z_ && z <= projected_max_z_) {
         const double half = size * 0.5;
         if (!has_proj_cells) {
@@ -534,11 +555,9 @@ private:
       }
     }
 
-    auto build_marker_array = [&](
-      std::vector<visualization_msgs::msg::Marker> & markers,
-      const std::string & ns,
-      bool use_per_point_color,
-      float r, float g, float b, float a)
+    // lambda MarkerArray builder for rviz
+    auto build_marker_array = [&](std::vector<visualization_msgs::msg::Marker> & markers, const std::string & ns, 
+      bool use_per_point_color, float r, float g, float b, float a)
     {
       visualization_msgs::msg::MarkerArray array;
       array.markers.reserve(max_depth + 1);
