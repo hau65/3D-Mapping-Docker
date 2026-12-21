@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -33,6 +35,37 @@ namespace
 {
 
 using KeyFloatMap = std::unordered_map<octomap::OcTreeKey, float, octomap::OcTreeKey::KeyHash>;
+
+// 2D (x, y) voxel-column key used as the persistent LiDAR guideline map
+struct Cell2D
+{
+  octomap::key_type x;
+  octomap::key_type y;
+
+  bool operator==(const Cell2D & other) const
+  {
+    return x == other.x && y == other.y;
+  }
+};
+
+struct Cell2DHash
+{
+  size_t operator()(const Cell2D & c) const noexcept
+  {
+    const size_t h1 = std::hash<octomap::key_type>{}(c.x);
+    const size_t h2 = std::hash<octomap::key_type>{}(c.y);
+    return h1 ^ (h2 + static_cast<size_t>(0x9e3779b9) + (h1 << 6) + (h1 >> 2));
+  }
+};
+
+using Cell2DFloatMap = std::unordered_map<Cell2D, float, Cell2DHash>;
+
+enum class LidarCellState
+{
+  Unknown,
+  Free,
+  Occupied
+};
 
  // Map a height value to an RGB rainbow color
 std_msgs::msg::ColorRGBA heightToColor(double z, double z_min, double z_max, float alpha = 1.0f)
@@ -121,6 +154,15 @@ public:
     us_cone_sigma_rad_        = declare_parameter<double>("us_cone_sigma_rad", 0.12);
     us_enable_cone_sampling_  = declare_parameter<bool>("us_enable_cone_sampling", true);
 
+    // LiDAR-guided ultrasonic fusion parameters
+    enable_lidar_guidance_             = declare_parameter<bool>("enable_lidar_guidance", true);
+    lidar_guide_neighbor_radius_cells_ = declare_parameter<int>("lidar_guide_neighbor_radius_cells", 2);
+    us_weight_free_on_lidar_occ_       = declare_parameter<double>("us_weight_free_on_lidar_occ", 0.0);
+    us_weight_occ_on_lidar_occ_        = declare_parameter<double>("us_weight_occ_on_lidar_occ", 1.0);
+    us_weight_occ_near_lidar_occ_      = declare_parameter<double>("us_weight_occ_near_lidar_occ", 0.15);
+    us_weight_occ_on_lidar_free_       = declare_parameter<double>("us_weight_occ_on_lidar_free", 0.50);
+    us_cone_bleed_weight_              = declare_parameter<double>("us_cone_bleed_weight", 0.15);
+
     // Visualization & 2D projection parameters
     publish_rate_hz_        = declare_parameter<double>("publish_rate_hz", 2.0);
     prune_every_n_updates_  = declare_parameter<int>("prune_every_n_updates", 10);
@@ -134,6 +176,9 @@ public:
     l_lidar_free_ = octomap::logodds(static_cast<float>(lidar_p_free_));
     l_us_occ_     = octomap::logodds(static_cast<float>(us_p_occ_));
     l_us_free_    = octomap::logodds(static_cast<float>(us_p_free_));
+    l_clamp_min_  = octomap::logodds(static_cast<float>(clamping_min_p));
+    l_clamp_max_  = octomap::logodds(static_cast<float>(clamping_max_p));
+    l_occ_thres_  = octomap::logodds(static_cast<float>(occupancy_thres_p));
 
     // Initialize OctoMap OcTree
     tree_ = std::make_unique<octomap::OcTree>(resolution_);
@@ -192,9 +237,18 @@ public:
     RCLCPP_INFO(
       get_logger(),
       "BayesianOctomapFusion initialized (res=%.3fm, frame=%s, %zu US sensors, "
-      "LiDAR[hit=%.2f, miss=%.2f], US[hit=%.2f, miss=%.2f])",
+      "LiDAR[hit=%.2f, miss=%.2f], US[hit=%.2f, miss=%.2f], "
+      "lidar_guidance=%s [radius=%d, free_on_occ=%.2f, occ_on_occ=%.2f, "
+      "occ_near_occ=%.2f, occ_on_free=%.2f, cone_bleed=%.2f])",
       resolution_, map_frame_.c_str(), ultrasonic_names_.size(),
-      lidar_p_occ_, lidar_p_free_, us_p_occ_, us_p_free_);
+      lidar_p_occ_, lidar_p_free_, us_p_occ_, us_p_free_,
+      enable_lidar_guidance_ ? "on" : "off",
+      lidar_guide_neighbor_radius_cells_,
+      us_weight_free_on_lidar_occ_,
+      us_weight_occ_on_lidar_occ_,
+      us_weight_occ_near_lidar_occ_,
+      us_weight_occ_on_lidar_free_,
+      us_cone_bleed_weight_);
   }
 
 private:
@@ -236,12 +290,15 @@ private:
     }
   }
 
-  // Lidar ISM calculation for later Bayesian processing
-  void accumulateLidarISM(const sensor_msgs::msg::LaserScan::SharedPtr & scan, const tf2::Transform & tf_map_laser, KeyFloatMap & lidar_delta)
+  // Lidar ISM calculation for later Bayesian processing.
+  // Also outputs raw occupied/free key sets for the persistent 2D LiDAR reference map.
+  void accumulateLidarISM(
+    const sensor_msgs::msg::LaserScan::SharedPtr & scan,
+    const tf2::Transform & tf_map_laser,
+    KeyFloatMap & lidar_delta,
+    octomap::KeySet & occ_keys,
+    octomap::KeySet & free_keys)
   {
-    octomap::KeySet occ_keys;
-    octomap::KeySet free_keys;
-
     const octomap::point3d origin = transformPoint(tf_map_laser, 0.0, 0.0, 0.0);
     const double effective_min    = std::max<double>(scan->range_min, lidar_min_range_);
     const double effective_max    = std::min<double>(scan->range_max, lidar_max_range_);
@@ -280,7 +337,7 @@ private:
       }
     }
 
-    // occupied keys take precedence over free keys
+    // // occupied keys take precedence over free keys
     for (const auto & k : free_keys) {
       if (occ_keys.find(k) == occ_keys.end()) {
         lidar_delta[k] = l_lidar_free_;
@@ -288,6 +345,121 @@ private:
     }
     for (const auto & k : occ_keys) {
       lidar_delta[k] = l_lidar_occ_;
+    }
+  }
+
+  // Update persistent 2D (x, y) LiDAR reference map (only accessed from scan_cb_group_).
+  void updateLidarReferenceMap(const octomap::KeySet & occ_keys, const octomap::KeySet & free_keys)
+  {
+    Cell2DFloatMap scan_delta;
+    for (const auto & k : free_keys) {
+      scan_delta[Cell2D{k.k[0], k.k[1]}] = l_lidar_free_;
+    }
+    // Occupied columns override free columns within the same scan
+    for (const auto & k : occ_keys) {
+      scan_delta[Cell2D{k.k[0], k.k[1]}] = l_lidar_occ_;
+    }
+
+    for (const auto & kv : scan_delta) {
+      auto it = lidar_ref_map_.find(kv.first);
+      const float prev = (it != lidar_ref_map_.end()) ? it->second : 0.0f;
+      const float next = std::max(l_clamp_min_, std::min(l_clamp_max_, prev + kv.second));
+      lidar_ref_map_[kv.first] = next;
+    }
+  }
+
+  LidarCellState queryLidarColumnState(const octomap::OcTreeKey & key) const
+  {
+    auto it = lidar_ref_map_.find(Cell2D{key.k[0], key.k[1]});
+    if (it == lidar_ref_map_.end()) {
+      return LidarCellState::Unknown;
+    }
+    if (it->second > l_occ_thres_) {
+      return LidarCellState::Occupied;
+    }
+    if (it->second < l_occ_thres_) {
+      return LidarCellState::Free;
+    }
+    return LidarCellState::Unknown;
+  }
+
+  bool hasNearbyLidarOccupied(const octomap::OcTreeKey & key, int radius_cells) const
+  {
+    if (radius_cells <= 0) {
+      return false;
+    }
+    const int cx = static_cast<int>(key.k[0]);
+    const int cy = static_cast<int>(key.k[1]);
+    constexpr int kMaxKey = static_cast<int>(std::numeric_limits<octomap::key_type>::max());
+
+    for (int dy = -radius_cells; dy <= radius_cells; ++dy) {
+      const int ny = cy + dy;
+      if (ny < 0 || ny > kMaxKey) {
+        continue;
+      }
+      for (int dx = -radius_cells; dx <= radius_cells; ++dx) {
+        if (dx == 0 && dy == 0) {
+          continue;
+        }
+        const int nx = cx + dx;
+        if (nx < 0 || nx > kMaxKey) {
+          continue;
+        }
+        auto it = lidar_ref_map_.find(Cell2D{
+          static_cast<octomap::key_type>(nx),
+          static_cast<octomap::key_type>(ny)});
+        if (it != lidar_ref_map_.end() && it->second > l_occ_thres_) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Fuse LiDAR and ultrasonic log-odds deltas using the 2D LiDAR column map as a guideline.
+  void fuseLidarGuidedDeltas(
+    const KeyFloatMap & lidar_delta,
+    const KeyFloatMap & us_delta,
+    const octomap::KeySet & us_cone_attenuated_keys,
+    KeyFloatMap & combined_delta) const
+  {
+    combined_delta = lidar_delta;
+
+    if (!enable_lidar_guidance_) {
+      for (const auto & kv : us_delta) {
+        combined_delta[kv.first] += kv.second;
+      }
+      return;
+    }
+
+    for (const auto & kv : us_delta) {
+      const octomap::OcTreeKey & k = kv.first;
+      const float us_l = kv.second;
+      const LidarCellState lidar_state = queryLidarColumnState(k);
+
+      float weight = 1.0f;
+      if (us_l < 0.0f && lidar_state == LidarCellState::Occupied) {
+        // Never let specular/noisy ultrasonic misses carve holes through LiDAR walls.
+        weight = static_cast<float>(us_weight_free_on_lidar_occ_);
+      } else if (us_l > 0.0f && lidar_state == LidarCellState::Occupied) {
+        // Confirmed solid geometry in the same (x, y) column.
+        weight = static_cast<float>(us_weight_occ_on_lidar_occ_);
+      } else if (us_l > 0.0f && lidar_state == LidarCellState::Free) {
+        // Conflict: either US cone bleed/multipath next to a LiDAR wall, or an
+        // unexplained obstacle (e.g., glass or obstacle outside the 2D LiDAR plane).
+        if (hasNearbyLidarOccupied(k, lidar_guide_neighbor_radius_cells_)) {
+          // Avoid double-attenuating keys already scaled down by cone-bleed tightening.
+          if (us_cone_attenuated_keys.find(k) == us_cone_attenuated_keys.end()) {
+            weight = static_cast<float>(us_weight_occ_near_lidar_occ_);
+          }
+        } else {
+          weight = static_cast<float>(us_weight_occ_on_lidar_free_);
+        }
+      }
+
+      if (weight > 0.0f) {
+        combined_delta[k] += weight * us_l;
+      }
     }
   }
 
@@ -304,7 +476,10 @@ private:
   }
 
   // Ultrasonic ISM calculation for later Bayesian processing
-  void accumulateUltrasonicISM(const rclcpp::Time & scan_stamp, KeyFloatMap & us_delta)
+  void accumulateUltrasonicISM(
+    const rclcpp::Time & scan_stamp,
+    KeyFloatMap & us_delta,
+    octomap::KeySet & us_cone_attenuated_keys)
   {
     // Snapshot synchronized ultrasonic readings within sync_slop_sec_ (zero-padding if absent)
     std::vector<sensor_msgs::msg::Range::SharedPtr> synced_msgs;
@@ -356,18 +531,29 @@ private:
           }
         };
 
-        // add free along a ray and strongest occupied at enpoint to correspondent key set
+        // add free along a ray and collect candidate occupied endpoints for this US reading
+        struct ConeHitSample
+        {
+          octomap::OcTreeKey key;
+          float log_occ;
+          bool lidar_occ;
+        };
+        std::vector<ConeHitSample> hit_samples;
+        bool cone_anchored_to_lidar = false;
+
         auto record_hit_sample = [&](double lx, double ly, double lz, float log_occ) {
           const octomap::point3d pt = transformPoint(tf_map_us, lx, ly, lz);
-          
+
           add_free_along_ray(pt);
 
           octomap::OcTreeKey k;
           if (tree_->coordToKeyChecked(pt, k)) {
-              auto it = us_occ_max.find(k);
-              if (it == us_occ_max.end() || log_occ > it->second) {
-                  us_occ_max[k] = log_occ;
-              }
+            const bool is_lidar_occ =
+              enable_lidar_guidance_ && (queryLidarColumnState(k) == LidarCellState::Occupied);
+            if (is_lidar_occ) {
+              cone_anchored_to_lidar = true;
+            }
+            hit_samples.push_back(ConeHitSample{k, log_occ, is_lidar_occ});
           }
         };
 
@@ -386,6 +572,26 @@ private:
             const double sa = r * std::sin(a);
             record_hit_sample(ca, sa, 0.0, l_sample); // horizontal 
             record_hit_sample(ca, 0.0, sa, l_sample); // vertical 
+          }
+        }
+
+        // If any ray in this cone lands on a LiDAR-confirmed column, down-weight the
+        // remaining non-LiDAR-occupied cone samples to tighten wall edges against cone bleed.
+        for (const auto & s : hit_samples) {
+          const bool attenuated = cone_anchored_to_lidar && !s.lidar_occ;
+          const float scale = attenuated ? static_cast<float>(us_cone_bleed_weight_) : 1.0f;
+          const float weighted_log_occ = s.log_occ * scale;
+          if (weighted_log_occ <= 0.0f) {
+            continue;
+          }
+          auto it = us_occ_max.find(s.key);
+          if (it == us_occ_max.end() || weighted_log_occ > it->second) {
+            us_occ_max[s.key] = weighted_log_occ;
+            if (attenuated) {
+              us_cone_attenuated_keys.insert(s.key);
+            } else {
+              us_cone_attenuated_keys.erase(s.key);
+            }
           }
         }
       }
@@ -436,14 +642,16 @@ private:
 
     KeyFloatMap lidar_delta;
     KeyFloatMap us_delta;
-    accumulateLidarISM(scan, tf_map_laser, lidar_delta);
-    accumulateUltrasonicISM(scan_stamp, us_delta);
+    octomap::KeySet lidar_occ_keys;
+    octomap::KeySet lidar_free_keys;
+    octomap::KeySet us_cone_attenuated_keys;
+    accumulateLidarISM(scan, tf_map_laser, lidar_delta, lidar_occ_keys, lidar_free_keys);
+    updateLidarReferenceMap(lidar_occ_keys, lidar_free_keys);
+    accumulateUltrasonicISM(scan_stamp, us_delta, us_cone_attenuated_keys);
 
-    // Combine per-sensor log-odds updates additively with clamping // CLAMPING TO BE CHECKED
-    KeyFloatMap combined_delta = std::move(lidar_delta); 
-    for (const auto & kv : us_delta) {
-      combined_delta[kv.first] += kv.second; // CHECK IF THIS SIMPLE ADDITION IMPLEMENTATION IS GOOD ENOUGH
-    }
+    // Combine per-sensor log-odds updates with LiDAR-guided weighting
+    KeyFloatMap combined_delta;
+    fuseLidarGuidedDeltas(lidar_delta, us_delta, us_cone_attenuated_keys, combined_delta);
 
     if (combined_delta.empty()) {
       return;
@@ -691,6 +899,14 @@ private:
   bool us_enable_cone_sampling_{true};
   double us_cone_sigma_rad_{0.12};
 
+  bool enable_lidar_guidance_{true};
+  int lidar_guide_neighbor_radius_cells_{2};
+  double us_weight_free_on_lidar_occ_{0.0};
+  double us_weight_occ_on_lidar_occ_{1.0};
+  double us_weight_occ_near_lidar_occ_{0.15};
+  double us_weight_occ_on_lidar_free_{0.50};
+  double us_cone_bleed_weight_{0.15};
+
   double publish_rate_hz_{2.0};
   int prune_every_n_updates_{10};
   double color_min_z_{0.0};
@@ -702,6 +918,12 @@ private:
   float l_lidar_free_{0.0f};
   float l_us_occ_{0.0f};
   float l_us_free_{0.0f};
+  float l_clamp_min_{0.0f};
+  float l_clamp_max_{0.0f};
+  float l_occ_thres_{0.0f};
+
+  // Persistent 2D (x, y) LiDAR guideline map (accessed only from scan_cb_group_)
+  Cell2DFloatMap lidar_ref_map_;
 
   // OctoMap state
   std::mutex tree_mutex_;
