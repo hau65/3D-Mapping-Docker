@@ -37,6 +37,11 @@ ros2 launch mobile_robot sim_slam_v2.launch.py
 ros2 launch mobile_robot sim_nav_v2.launch.py	
 // 3D Mapping
 ros2 launch mobile_robot sim_3d_mapping.launch.py
+// Frontier Exploration + 3D Mapping
+ros2 launch mobile_robot sim_explore_3d.launch.py
+// Pause / resume exploration:
+//   ros2 topic pub --once /explore/resume std_msgs/msg/Bool "{data: false}"
+//   ros2 topic pub --once /explore/resume std_msgs/msg/Bool "{data: true}"
 
  --- CONTROL ROBOT ---
 docker exec -it mobile_robot_sim_container bash

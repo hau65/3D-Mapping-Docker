@@ -1,0 +1,37 @@
+frontier_explorer:
+  ros__parameters:
+    # Frame and topic configuration
+    map_topic: "/map"
+    costmap_topic: "/global_costmap/costmap"
+    global_frame: "map"
+    robot_base_frame: "base_footprint"
+    planner_frequency: 1.0
+
+    # Frontier filtering & utility cost weights
+    # Cost(f) = potential_scale * dist + orientation_scale * |yaw_err| - gain_scale * size_m
+    min_frontier_size: 0.50          # [m] filter clusters narrower than robot footprint (0.64m)
+    min_goal_distance: 0.35          # [m] avoid picking goals right under the robot
+    potential_scale: 1.0             # weight on Euclidean travel distance [m]
+    orientation_scale: 0.25          # weight on heading change [rad] (helps front US array)
+    gain_scale: 0.50                 # reward per meter of frontier width
+    current_goal_bonus: 1.25         # hysteresis discount for active target
+    goal_switch_margin: 0.75         # [m] keep active goal if new best is within this radius
+
+    # OccupancyGrid classification & safe goal snapping
+    free_value_max: 25
+    occupied_value_min: 65
+    costmap_clearance_threshold: 90  # reject goal cells too close to inflated walls (99=inscribed)
+    safe_snap_radius_m: 1.0          # [m] search radius to snap frontier goal into free space
+
+    # Stuck detection & termination
+    progress_timeout_sec: 30.0       # [s] blacklist goal if no progress made
+    min_progress_dist: 0.25          # [m]
+    blacklist_radius: 0.60           # [m]
+    no_frontier_retries: 5           # consecutive ticks with zero frontiers before DONE
+
+    # Behavior & outputs
+    initial_spin: true               # 360 deg Nav2 spin to seed 2D SLAM + 3D OctoMap
+    initial_spin_timeout_sec: 25.0
+    return_home_on_done: true
+    save_map_on_done: true           # calls /explore/save from map_saver_service.py
+    visualize: true                  # publishes /explore/frontiers MarkerArray

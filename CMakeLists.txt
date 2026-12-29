@@ -62,8 +62,8 @@ install(
     scripts/navigator.py
       #scripts/checkpoint_cmd.py             
       #scripts/checkpoint_cmd_v2.py 
-      #scripts/frontier_explorer.py          
     scripts/map_saver_service.py
+    scripts/frontier_explorer.py
       #scripts/ultrasonic_fusion_node.py      
       #scripts/ultrasonic_fusion_node_v2.py  
     scripts/ultrasonic_fusion_node_v3.py

@@ -3,7 +3,7 @@
 echo "1. SLAM"
 echo "2. Navigation"
 echo "3. 3D Mapping"
-
+echo "4. 3D Exploring"
 read choice
 
 case $choice in
@@ -16,6 +16,9 @@ case $choice in
     3)
         LAUNCH_FILE="sim_3d_mapping.launch.py"
         ;;
+    4) 
+    	LAUNCH_FILE="sim_explore_3d.launch.py"
+    	;;
     *)
     	echo "wanker"
     	sleep 1
